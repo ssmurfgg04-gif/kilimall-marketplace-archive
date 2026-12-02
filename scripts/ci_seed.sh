@@ -22,6 +22,14 @@ if gh release view live-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
   python -c "import zipfile; zipfile.ZipFile('data/kilimall.db.zip').extractall('data')"
   rm -f data/kilimall.db.zip
   echo "seeded from rolling release"
+  # A damaged release DB is rebuilt row by row before anything writes to it, so the seed counts
+  # (and the publish guard that compares against them) come from a clean file.
+  qc=$(python -c "import sqlite3; print(sqlite3.connect('data/kilimall.db').execute('pragma quick_check').fetchone()[0])" 2>&1 || true)
+  if [ "$qc" != "ok" ]; then
+    echo "::warning::seeded DB failed quick_check; salvaging"
+    rm -f data/salvaged.db
+    python scripts/db_salvage.py data/kilimall.db data/salvaged.db && mv data/salvaged.db data/kilimall.db
+  fi
 else
   echo "::warning::no live-latest release yet — bootstrapping an empty archive"
 fi

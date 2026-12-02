@@ -10,6 +10,19 @@
 set -euo pipefail
 [ -s data/kilimall.db ] || { echo "[guard] DB missing — refusing to publish"; exit 1; }
 
+# Integrity guard. The 2 Dec 2026 live-latest shipped with a damaged price_history b-tree
+# ("database disk image is malformed" after ~46k of 374k rows); row counts alone did not catch it.
+# A damaged DB is rebuilt row by row (scripts/db_salvage.py); if that is still not clean, publish nothing.
+qc=$(python -c "import sqlite3; print(sqlite3.connect('data/kilimall.db').execute('pragma quick_check').fetchone()[0])" 2>&1 || true)
+if [ "$qc" != "ok" ]; then
+  echo "::warning::kilimall.db failed quick_check; salvaging"
+  rm -f data/salvaged.db
+  python scripts/db_salvage.py data/kilimall.db data/salvaged.db
+  qc2=$(python -c "import sqlite3; print(sqlite3.connect('data/salvaged.db').execute('pragma quick_check').fetchone()[0])")
+  [ "$qc2" = "ok" ] || { echo "[guard] DB damaged and salvage failed — refusing to publish"; exit 1; }
+  mv data/salvaged.db data/kilimall.db; rm -f data/kilimall.db-wal data/kilimall.db-shm
+fi
+
 python - <<'PY'
 import json, os, sqlite3, sys
 db = sqlite3.connect('data/kilimall.db')
