@@ -544,6 +544,28 @@ def write_exports(rows: list[dict], out_base: Path):
     return {"json": str(json_path), "csv": str(csv_path), "md": str(md_path)}
 
 
+def record_history(path: Path, rows: list[dict]) -> None:
+    """Append this run's matches to a rolling SQLite history (one row per SKU per session per day)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    con = sqlite3.connect(path)
+    try:
+        con.execute("""create table if not exists flash_history (
+            scan_date text not null, session integer not null, sku_id text not null,
+            title text, sale real, list real, normal_price real, confidence real,
+            verification text, electronics integer, normal_url text,
+            primary key (scan_date, session, sku_id))""")
+        con.executemany(
+            "insert or replace into flash_history values (?,?,?,?,?,?,?,?,?,?,?)",
+            [(day, int(r["session"]), str(r.get("skuId") or r.get("listingId") or r["title"]), r["title"],
+              r["sale"], r["list"], r.get("normal_price"), r.get("confidence"),
+              ",".join(r.get("verification") or []), int(bool(r.get("electronics"))), r.get("normal_url"))
+             for r in rows])
+        con.commit()
+    finally:
+        con.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sessions", default="", help="Comma-separated session IDs; default=today active+upcoming")
@@ -560,6 +582,7 @@ def main():
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--export", default="", help="Export base path (writes .json/.csv/.md)")
     ap.add_argument("--archive-db", default="~/kilimall-marketplace-archive/data/kilimall.db")
+    ap.add_argument("--history-db", default="", help="SQLite file that keeps every scanned match across runs")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--rate", type=float, default=0.25, help="Min seconds between HTTP requests globally")
     args = ap.parse_args()
@@ -666,6 +689,9 @@ def main():
     review_rows = [attach_session_times(r) for r in review_rows]
     deduped.sort(key=lambda r: -(((r.get("normal_price") or 0) - r["sale"]) if isinstance(r.get("normal_price"), (int, float)) else -1))
     review_rows.sort(key=lambda r: (- (r.get("confidence") or 0), -(((r.get("normal_price") or 0) - r["sale"]) if isinstance(r.get("normal_price"), (int, float)) else -1)))
+
+    if args.history_db:
+        record_history(Path(os.path.expanduser(args.history_db)), all_rows)
 
     export_paths = None
     if args.export:
